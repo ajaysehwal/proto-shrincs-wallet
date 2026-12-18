@@ -1,18 +1,15 @@
 // Broadcast only the reviewed, finalized SHRINCSnet transaction.
-use bdk_wallet::{bitcoin::psbt::Psbt, p2mr};
+use bdk_wallet::bitcoin::psbt::Psbt;
 use electrum_client::{Client, ElectrumApi};
-use std::{env, fs};
+use std::fs;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let expected = env::args()
-        .nth(1)
-        .ok_or("Expected reviewed transaction ID")?;
+    let (selected, args) = shrincs_wallet::wallet_args()?;
+    let [expected] = args.as_slice() else {
+        return Err("Expected reviewed transaction ID".into());
+    };
     let psbt = Psbt::deserialize(&fs::read("signed.psbt")?)?;
-    if psbt.inputs.len() != 1 || psbt.unsigned_tx.compute_txid().to_string() != expected {
-        return Err("Unexpected transaction".into());
-    }
-    p2mr::verify_finalized_psbt_input(&psbt, 0)?;
-    let tx = psbt.extract_tx()?;
+    let tx = shrincs_wallet::verified_transaction(psbt, selected, expected.parse()?)?;
     let client = Client::new("ssl://electrs.shrincsnet.com:50002")?;
     let txid = client.transaction_broadcast(&tx)?;
     if txid != tx.compute_txid() {
