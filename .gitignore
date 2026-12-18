@@ -1,0 +1,6 @@
+/target
+.shrincs-wallet-*.age
+*.psbt
+/wallet-b/
+.env
+.DS_Store
