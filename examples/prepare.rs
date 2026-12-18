@@ -1,31 +1,42 @@
-// Watch-only demo: one confirmed SHRINCS input, two P2MR outputs.
-use bdk_wallet::bitcoin::{
-    Address, Amount, Network, OutPoint, Transaction, TxIn, TxOut, absolute, psbt::Psbt, transaction,
+// Prepare a payment from the encrypted wallet in the working directory.
+use bdk_wallet::{
+    KeychainKind,
+    bitcoin::{
+        Address, Network, OutPoint,
+        hashes::{Hash, sha256},
+    },
 };
 use electrum_client::{Client, ElectrumApi};
-use std::{env, fs::File, io::Write};
+use std::{fs::File, io::Write, path::Path};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = env::args().skip(1);
-    let mut next_script = || -> Result<_, Box<dyn std::error::Error>> {
-        let addr = args
-            .next()
-            .ok_or("Expected sender and receiver addresses")?;
-        let script = addr
-            .parse::<Address<_>>()?
-            .require_network(Network::Signet)?
-            .script_pubkey();
-        if !p2mr_script(script.as_bytes()) {
-            return Err("Expected a P2MR address".into());
-        }
-        Ok(script)
-    };
-    let sender = next_script()?;
-    let receiver = next_script()?;
+    let (scheme, to, amount) = shrincs_wallet::prepare_args()?;
+    let receiver = to
+        .parse::<Address<_>>()?
+        .require_network(Network::Signet)?
+        .script_pubkey();
+    if !p2mr_script(receiver.as_bytes()) {
+        return Err("Expected a P2MR address".into());
+    }
+    if amount < receiver.minimal_non_dust() {
+        return Err("Dust payment".into());
+    }
+    let path = Path::new("unsigned.psbt");
+    if path.try_exists()? {
+        return Err(
+            "unsigned.psbt already exists. Move the previous PSBT to private storage first.".into(),
+        );
+    }
+    let address = scheme
+        .unlock()?
+        .wallet
+        .peek_address(KeychainKind::External, 0)
+        .address;
+    let sender = address.script_pubkey();
     if sender == receiver {
         return Err("Use a different receiver".into());
     }
-
+    println!("From: {address}\nTo: {to}");
     let client = Client::new("ssl://electrs.shrincsnet.com:50002")?;
     let coins = client.script_list_unspent(&sender)?;
     let [coin] = coins.as_slice() else {
@@ -41,37 +52,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Unconfirmed or inconsistent funding output".into());
     }
 
-    let payment = Amount::from_sat(10_000);
-    // 2 sat/vB for a stateless signature and one Merkle sibling.
-    let fee = Amount::from_sat(2 * 1605);
-    let change = prev
-        .value
-        .checked_sub(payment + fee)
-        .ok_or("Insufficient funds")?;
-    if change < sender.minimal_non_dust() {
-        return Err("Dust change".into());
-    }
-    let mut psbt = Psbt::from_unsigned_tx(Transaction {
-        version: transaction::Version::TWO,
-        lock_time: absolute::LockTime::ZERO,
-        input: vec![TxIn {
-            previous_output: OutPoint::new(coin.tx_hash, coin.tx_pos.try_into()?),
-            ..Default::default()
-        }],
-        output: vec![
-            TxOut {
-                value: payment,
-                script_pubkey: receiver,
-            },
-            TxOut {
-                value: change,
-                script_pubkey: sender,
-            },
-        ],
-    })?;
-    psbt.inputs[0].witness_utxo = Some(prev.clone());
-    File::create_new("unsigned.psbt")?.write_all(&psbt.serialize())?;
-    println!("unsigned.psbt: {payment} payment, {change} change, {fee} fee");
+    let outpoint = OutPoint::new(coin.tx_hash, coin.tx_pos.try_into()?);
+    let psbt = shrincs_wallet::prepare(scheme, outpoint, prev, receiver, amount)?;
+    let outputs = &psbt.unsigned_tx.output;
+    let bytes = psbt.serialize();
+    File::create_new(path)?.write_all(&bytes)?;
+    println!(
+        "unsigned.psbt: {} sats payment, {} sats change, {} sats fee",
+        outputs[0].value.to_sat(),
+        outputs[1].value.to_sat(),
+        psbt.fee()?.to_sat()
+    );
+    println!("TXID (broadcast): {}", psbt.unsigned_tx.compute_txid());
+    println!("PSBT SHA-256 (sign): {}", sha256::Hash::hash(&bytes));
     Ok(())
 }
 
