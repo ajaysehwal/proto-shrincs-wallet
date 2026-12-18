@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let psbt = Psbt::deserialize(&fs::read("signed.psbt")?)?;
     let tx = shrincs_wallet::verified_transaction(psbt, selected, expected.parse()?)?;
-    let client = Client::new("ssl://electrs.shrincsnet.com:50002")?;
+    let client = Client::new(shrincs_wallet::shrincsnet::ELECTRUM_URL)?;
     let txid = client.transaction_broadcast(&tx)?;
     if txid != tx.compute_txid() {
         return Err("Unexpected transaction ID from Electrum".into());

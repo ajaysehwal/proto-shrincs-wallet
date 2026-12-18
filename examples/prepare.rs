@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Use a different receiver".into());
     }
     println!("From: {address}\nTo: {to}");
-    let client = Client::new("ssl://electrs.shrincsnet.com:50002")?;
+    let client = Client::new(shrincs_wallet::shrincsnet::ELECTRUM_URL)?;
     let coins = client.script_list_unspent(&sender)?;
     let [coin] = coins.as_slice() else {
         return Err("Expected exactly one UTXO".into());
