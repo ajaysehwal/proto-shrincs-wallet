@@ -13,7 +13,20 @@ cargo build --locked --bins --examples
 cargo run --locked
 ```
 
-The first run creates an encrypted `.shrincs-wallet-v1.age` file in the working directory. Keep the file and its passphrase private. Run again from the same directory to unlock the same address and refresh its balance. Get test sats from the [faucet](https://faucet.shrincsnet.com/).
+Choose **1** to create a wallet or **2** to open one. You can also pass `new` or `open` directly. SHRINCS on SHRINCSnet is the default. The existing `.shrincs-wallet-v1.age` file still works with `cargo run -- open`. Keep the encrypted file and its passphrase private. Get test sats for the default scheme from the [faucet](https://faucet.shrincsnet.com/).
+
+### Hybrid wallets and payments
+
+```sh
+cargo run -- new --scheme shrincs-p521
+cargo run -- open --scheme shrincs-p521
+```
+
+Both commands query SHRINCSnet Electrum for confirmed and pending balances and unspent outputs. Run `open --scheme shrincs-p521` again from the same wallet directory to refresh after a faucet payment.
+
+Both spending paths require SHRINCS and P-521. The CLI encrypts both seeds together in `.shrincs-wallet-hybrid-v1.age` in the current directory. Both SHRINCS and SHRINCS + P-521 payments have confirmed on SHRINCSnet. Hybrid support remains experimental.
+
+Preparation and signing detect the encrypted wallet in the current directory. If both wallet types exist, pass `--scheme` to those two commands. Broadcast detects the scheme from the verified spending script in `signed.psbt` without opening a wallet. An explicit `--scheme` must match that script. Run `cargo test --locked --example sign` for a synthetic offline check. Waystone remains disabled.
 
 To create a second wallet, run the binary from a separate directory.
 
@@ -24,15 +37,15 @@ mkdir wallet-b
 
 ## Make a test payment
 
-The examples support one confirmed input and one payment of 10,000 sats. The fee is fixed at 3,210 sats. Change returns to the sender's address. Each wallet has one address with two identical SHRINCS leaves and no elliptic-curve fallback.
+The examples support one confirmed input and one payment in whole sats. At 2 sat/vB the fee is 3,210 sats for SHRINCS or 3,310 sats for SHRINCS + P-521. Change returns to the sender's address. Each wallet uses one address with two identical spending paths. Both paths enforce the selected scheme.
 
-1. Set `SENDER` and `RECEIVER` to the two addresses. From the sender's directory at the repository root, create `unsigned.psbt`.
+1. Set `RECEIVER` to the recipient’s SHRINCSnet P2MR address. Run from the sender’s wallet directory and enter the passphrase to derive the sender locally. If both wallet types exist there, specify `--scheme shrincs` or `--scheme shrincs-p521`. This creates `unsigned.psbt` without signing or broadcasting.
 
    ```sh
-   cargo run --locked --example prepare -- "$SENDER" "$RECEIVER"
+   cargo run --locked --example prepare -- --to "$RECEIVER" --amount 10000
    ```
 
-2. Inspect the PSBT locally. Check the funding outpoint, recipient, amount, fee and change. Record the transaction ID and the SHA-256 of the reviewed file. On macOS, use `shasum -a 256 unsigned.psbt` for the file hash.
+2. Inspect the PSBT locally. Check the funding outpoint, recipient, amount, fee and change. After review, save the two values printed by `prepare`. Use `PSBT SHA-256` for signing and `TXID` for broadcasting. The transaction ID is available before signing because these inputs carry signatures in the witness.
 
 3. Set `REVIEWED_SHA256` to that file hash. The offline signer verifies the signature before writing `signed.psbt`. Anyone with that file can broadcast the payment.
 
