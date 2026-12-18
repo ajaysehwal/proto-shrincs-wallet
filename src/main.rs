@@ -1,23 +1,20 @@
-use bdk_wallet::bitcoin::{
-    Network,
-    secp256k1::rand::{RngCore, rngs::OsRng},
-};
-use bdk_wallet::{KeychainKind, Wallet, p2mr, shrincs};
+use bdk_wallet::KeychainKind;
+use bdk_wallet::bitcoin::secp256k1::rand::{RngCore, rngs::OsRng};
 
 use electrum_client::{Client, ConfigBuilder, ElectrumApi};
-use std::{fs, io::Write, path::Path, time::Duration};
+use shrincs_wallet::SignatureScheme;
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+    time::Duration,
+};
 
 const ELECTRUM_URL: &str = "ssl://electrs.shrincsnet.com:50002";
 
-fn wallet_seed() -> Result<[u8; 48], Box<dyn std::error::Error>> {
-    let path = Path::new(".shrincs-wallet-v1.age");
+fn create_seed(path: &Path, len: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     if path.try_exists()? {
-        let password = rpassword::prompt_password("Wallet passphrase: ")?;
-        let identity = age::scrypt::Identity::new(password.into());
-        let seed = age::decrypt(&identity, &fs::read(path)?)?;
-        return seed
-            .try_into()
-            .map_err(|_| "Invalid wallet seed length".into());
+        return Err("Wallet already exists. Use open or a separate directory.".into());
     }
 
     let password = rpassword::prompt_password("New wallet passphrase: ")?;
@@ -25,7 +22,7 @@ fn wallet_seed() -> Result<[u8; 48], Box<dyn std::error::Error>> {
     {
         return Err("Empty or mismatched passphrase".into());
     }
-    let mut seed = [0u8; 48];
+    let mut seed = vec![0u8; len];
     OsRng.try_fill_bytes(&mut seed)?;
     let recipient = age::scrypt::Recipient::new(password.into());
     let encrypted = age::encrypt(&recipient, &seed)?;
@@ -36,16 +33,35 @@ fn wallet_seed() -> Result<[u8; 48], Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Wallet v1 uses an unbalanced depth-8 tree and a duplicated SHRINCS leaf.
-    let seed = wallet_seed()?;
-    let (_, public_key) = shrincs::scheme::keygen(&seed, shrincs::Structure::unbalanced(8))?;
-
-    // The experimental node requires a nonzero Merkle depth for SHRINCS.
-    let wallet = Wallet::create_single(p2mr::shrincs_descriptor(&public_key))
-        .network(Network::Signet)
-        .create_wallet_no_persist()?;
+    let (scheme, args) = shrincs_wallet::wallet_args()?;
+    let scheme = scheme.unwrap_or_default();
+    let (path, len) = scheme.wallet_file();
+    println!("SHRINCSnet wallet: {path}");
+    let mut choice = String::new();
+    let action = match args.as_slice() {
+        [] => {
+            println!("1. Create new wallet\n2. Open existing wallet");
+            io::stdin().read_line(&mut choice)?;
+            choice.trim()
+        }
+        [action] => action.as_str(),
+        _ => return Err("Expected new or open".into()),
+    };
+    let create = match action {
+        "new" | "1" => true,
+        "open" | "2" => false,
+        _ => return Err("Choose 1 (new) or 2 (open)".into()),
+    };
+    let wallet = if create {
+        scheme.derive(&create_seed(Path::new(path), len)?)?.wallet
+    } else {
+        scheme.unlock()?.wallet
+    };
     let address = wallet.peek_address(KeychainKind::External, 0).address;
 
+    if matches!(scheme, SignatureScheme::ShrincsP521) {
+        println!("SHRINCS + P-521 (experimental)");
+    }
     println!("SHRINCSnet receive address (test coins only): {address}");
     println!("Faucet: https://faucet.shrincsnet.com/");
 
